@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>URL エンコード / デコード</title>
+<script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen">
+<div class="max-w-6xl mx-auto p-4 sm:p-6">
+  <header class="mb-6">
+    <h1 class="text-2xl sm:text-3xl font-bold text-slate-900">URL エンコード / デコード</h1>
+    <p class="text-sm text-slate-600 mt-1">percent エンコードの双方向変換・3 モード・最大 100 行バッチ処理（ローカル処理のみ）</p>
+  </header>
+
+  <section class="bg-white rounded-lg shadow p-4 mb-4">
+    <div class="flex flex-wrap gap-3 items-end">
+      <div>
+        <label class="block text-xs font-medium text-slate-600 mb-1" for="dir">方向</label>
+        <select id="dir" class="border rounded px-2 py-1 text-sm" aria-label="方向">
+          <option value="encode">エンコード</option>
+          <option value="decode">デコード</option>
+        </select>
+      </div>
+      <div>
+        <label class="block text-xs font-medium text-slate-600 mb-1" for="mode">モード</label>
+        <select id="mode" class="border rounded px-2 py-1 text-sm" aria-label="モード">
+          <option value="full">全体（encodeURI）</option>
+          <option value="component">コンポーネント（encodeURIComponent）</option>
+          <option value="query">クエリパラメータ（+ 形式）</option>
+        </select>
+      </div>
+      <div class="flex items-center gap-2">
+        <input type="checkbox" id="batch" class="accent-blue-600" />
+        <label for="batch" class="text-sm text-slate-700">バッチ処理（改行区切り・最大100行）</label>
+      </div>
+      <div class="flex-1"></div>
+      <button id="btnRun" class="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded">実行</button>
+      <button id="btnSwap" class="bg-slate-200 hover:bg-slate-300 text-sm px-3 py-2 rounded">入出入替</button>
+      <button id="btnSample" class="bg-slate-200 hover:bg-slate-300 text-sm px-3 py-2 rounded">サンプル</button>
+      <button id="btnClear" class="bg-slate-200 hover:bg-slate-300 text-sm px-3 py-2 rounded">クリア</button>
+    </div>
+    <p class="text-xs text-slate-500 mt-2" id="modeHelp"></p>
+  </section>
+
+  <section class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+    <div class="bg-white rounded-lg shadow p-4">
+      <div class="flex items-center justify-between mb-2">
+        <label class="text-sm font-medium text-slate-700" for="inputArea">入力</label>
+        <span id="inputInfo" class="text-xs text-slate-500">0 行 / 0 B</span>
+      </div>
+      <textarea id="inputArea" rows="14" class="w-full border rounded px-3 py-2 font-mono text-xs" placeholder="URL や文字列を入力" aria-label="入力エリア"></textarea>
+    </div>
+    <div class="bg-white rounded-lg shadow p-4">
+      <div class="flex items-center justify-between mb-2">
+        <label class="text-sm font-medium text-slate-700" for="outputArea">出力</label>
+        <div class="flex gap-2">
+          <button id="btnCopy" class="text-xs bg-slate-200 hover:bg-slate-300 px-2 py-1 rounded">コピー</button>
+          <button id="btnDownload" class="text-xs bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-1 rounded">ダウンロード</button>
+        </div>
+      </div>
+      <textarea id="outputArea" rows="14" class="w-full border rounded px-3 py-2 font-mono text-xs bg-slate-50" readonly aria-label="出力エリア"></textarea>
+      <div id="meta" class="text-xs text-slate-500 mt-2"></div>
+    </div>
+  </section>
+
+  <section class="bg-white rounded-lg shadow p-4">
+    <div class="flex items-center justify-between mb-2">
+      <h2 class="text-sm font-semibold text-slate-700">変換履歴（最大 30 件・前後 200 文字保持）</h2>
+      <button id="btnHistClear" class="text-xs text-red-600 hover:underline">全削除</button>
+    </div>
+    <div id="histList" class="text-xs text-slate-600 max-h-64 overflow-y-auto"></div>
+  </section>
+
+  <p id="status" class="text-sm mt-4" role="status" aria-live="polite"></p>
+  <footer class="mt-6 text-xs text-slate-500">
+    ローカル処理のみ・データはサーバに送信されません / localStorage prefix: <code>ued_</code>
+  </footer>
+</div>
+
+<script>
+(function(){
+  const LS_KEY='ued_history_v1';
+  const MAX_LINES=100;
+  const MAX_HIST=30;
+  const KEEP=200;
+  const $=id=>document.getElementById(id);
+  const dirEl=$('dir'),modeEl=$('mode'),batchEl=$('batch');
+  const inputEl=$('inputArea'),outputEl=$('outputArea');
+  const statusEl=$('status'),metaEl=$('meta'),infoEl=$('inputInfo'),helpEl=$('modeHelp'),histEl=$('histList');
+
+  function setStatus(msg,err){
+    statusEl.textContent=msg;
+    statusEl.className='text-sm mt-4 '+(err?'text-red-600':'text-emerald-700');
+  }
+  function updateHelp(){
+    const m=modeEl.value;
+    const d=dirEl.value;
+    let t='';
+    if(m==='full')t='全体モード: encodeURI / decodeURI - URL 全体を対象（: / ? & = などは保持）';
+    else if(m==='component')t='コンポーネントモード: encodeURIComponent / decodeURIComponent - 予約文字も含めて全エンコード（クエリ値・パス断片に推奨）';
+    else t='クエリモード: 半角スペースを + に置換（application/x-www-form-urlencoded 形式）';
+    helpEl.textContent=t+'  /  方向: '+(d==='encode'?'エンコード':'デコード');
+  }
+  modeEl.addEventListener('change',updateHelp);
+  dirEl.addEventListener('change',updateHelp);
+  updateHelp();
+
+  inputEl.addEventListener('input',()=>{
+    const v=inputEl.value;
+    const lines=v===''?0:v.split('\n').length;
+    infoEl.textContent=lines+' 行 / '+new Blob([v]).size+' B';
+  });
+
+  function encodeOne(s,mode){
+    if(mode==='full')return encodeURI(s);
+    if(mode==='component')return encodeURIComponent(s);
+    // query: encodeURIComponent + space→+
+    return encodeURIComponent(s).replace(/%20/g,'+');
+  }
+  function decodeOne(s,mode){
+    if(mode==='full')return decodeURI(s);
+    if(mode==='component')return decodeURIComponent(s);
+    // query: + → space, then decodeURIComponent
+    return decodeURIComponent(s.replace(/\+/g,'%20'));
+  }
+  function process(s,dir,mode){
+    return dir==='encode'?encodeOne(s,mode):decodeOne(s,mode);
+  }
+
+  function loadHist(){
+    try{return JSON.parse(localStorage.getItem(LS_KEY)||'[]');}catch(e){return [];}
+  }
+  function saveHist(a){
+    try{localStorage.setItem(LS_KEY,JSON.stringify(a.slice(0,MAX_HIST)));}catch(e){}
+  }
+  function pushHist(e){
+    const a=loadHist();a.unshift(e);saveHist(a);renderHist();
+  }
+  function escHtml(s){
+    return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  function renderHist(){
+    const a=loadHist();
+    if(a.length===0){histEl.innerHTML='<p class="text-slate-400">履歴なし</p>';return;}
+    histEl.innerHTML=a.map((e,i)=>(
+      '<div class="border-b py-2">'+
+      '<div class="flex items-center justify-between mb-1">'+
+      '<span><span class="font-mono text-slate-500">'+e.ts+'</span> '+
+      '<span class="px-1 rounded bg-slate-100">'+e.dir+'</span> '+
+      '<span class="px-1 rounded bg-slate-100">'+e.mode+'</span></span>'+
+      '<button data-i="'+i+'" class="text-red-500 hover:underline text-xs hist-del">削除</button>'+
+      '</div>'+
+      '<div class="text-slate-700 font-mono"><span class="text-slate-400">in:</span> '+escHtml(e.in)+'</div>'+
+      '<div class="text-slate-900 font-mono"><span class="text-slate-400">out:</span> '+escHtml(e.out)+'</div>'+
+      '</div>'
+    )).join('');
+    document.querySelectorAll('.hist-del').forEach(b=>{
+      b.addEventListener('click',()=>{
+        const i=parseInt(b.dataset.i,10);
+        const a=loadHist();a.splice(i,1);saveHist(a);renderHist();
+      });
+    });
+  }
+
+  $('btnRun').addEventListener('click',()=>{
+    const text=inputEl.value;
+    if(text===''){setStatus('入力が空です',true);return;}
+    const dir=dirEl.value,mode=modeEl.value;
+    try{
+      let out,count;
+      if(batchEl.checked){
+        const lines=text.split('\n');
+        if(lines.length>MAX_LINES){setStatus('100 行を超えています ('+lines.length+'行)',true);return;}
+        out=lines.map(l=>process(l,dir,mode)).join('\n');
+        count=lines.length;
+      }else{
+        out=process(text,dir,mode);
+        count=1;
+      }
+      outputEl.value=out;
+      metaEl.textContent='処理件数: '+count+' / 出力サイズ: '+new Blob([out]).size+' B';
+      pushHist({
+        ts:new Date().toLocaleString('ja-JP'),
+        dir:dir==='encode'?'enc':'dec',
+        mode:mode,
+        in:text.slice(0,KEEP)+(text.length>KEEP?'…':''),
+        out:out.slice(0,KEEP)+(out.length>KEEP?'…':'')
+      });
+      setStatus('完了 ('+count+' 件)');
+    }catch(e){
+      setStatus('エラー: '+e.message,true);
+      outputEl.value='';metaEl.textContent='';
+    }
+  });
+
+  $('btnSwap').addEventListener('click',()=>{
+    if(!outputEl.value){setStatus('出力が空です',true);return;}
+    inputEl.value=outputEl.value;
+    outputEl.value='';
+    dirEl.value=dirEl.value==='encode'?'decode':'encode';
+    updateHelp();
+    inputEl.dispatchEvent(new Event('input'));
+    setStatus('入出を入替えました');
+  });
+
+  $('btnSample').addEventListener('click',()=>{
+    if(dirEl.value==='encode'){
+      if(batchEl.checked){
+        inputEl.value='https://example.com/検索?q=日本語\nhttps://example.com/path with space\n日本語タイトル & 記号!';
+      }else{
+        inputEl.value='https://example.com/検索?q=日本語 テスト&lang=ja';
+      }
+    }else{
+      if(batchEl.checked){
+        inputEl.value='https://example.com/%E6%A4%9C%E7%B4%A2?q=%E6%97%A5%E6%9C%AC%E8%AA%9E\nhello+world\n%E3%83%86%E3%82%B9%E3%83%88';
+      }else{
+        inputEl.value='https://example.com/%E6%A4%9C%E7%B4%A2?q=%E6%97%A5%E6%9C%AC%E8%AA%9E';
+      }
+    }
+    inputEl.dispatchEvent(new Event('input'));
+  });
+
+  $('btnClear').addEventListener('click',()=>{
+    inputEl.value='';outputEl.value='';metaEl.textContent='';infoEl.textContent='0 行 / 0 B';setStatus('');
+  });
+
+  $('btnCopy').addEventListener('click',async ()=>{
+    if(!outputEl.value){setStatus('出力が空です',true);return;}
+    try{
+      await navigator.clipboard.writeText(outputEl.value);
+      setStatus('クリップボードへコピーしました');
+    }catch(e){
+      outputEl.select();document.execCommand('copy');
+      setStatus('コピー完了（フォールバック）');
+    }
+  });
+
+  $('btnDownload').addEventListener('click',()=>{
+    if(!outputEl.value){setStatus('出力が空です',true);return;}
+    const blob=new Blob([outputEl.value],{type:'text/plain'});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');
+    a.href=url;a.download='url_'+(dirEl.value)+'_'+Date.now()+'.txt';
+    document.body.appendChild(a);a.click();
+    setTimeout(()=>{URL.revokeObjectURL(url);a.remove();},100);
+    setStatus('ダウンロード開始');
+  });
+
+  $('btnHistClear').addEventListener('click',()=>{
+    if(confirm('履歴を全削除しますか？')){
+      localStorage.removeItem(LS_KEY);renderHist();
+    }
+  });
+
+  renderHist();
+})();
+</script>
+</body>
+</html>
